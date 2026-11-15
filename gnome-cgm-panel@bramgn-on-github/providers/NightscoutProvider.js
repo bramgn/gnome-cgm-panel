@@ -1,6 +1,7 @@
 // providers/NightscoutProvider.js
 import Soup from 'gi://Soup';
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import { BaseProvider } from './BaseProvider.js';
 
 const CONSTANTS = {
@@ -12,6 +13,8 @@ const CONSTANTS = {
 export class NightscoutProvider extends BaseProvider {
     constructor(config, log) {
         super(config, log);
+        // Cancelled in destroy() so in-flight and later requests fail with CANCELLED
+        this._cancellable = new Gio.Cancellable();
         this.session = new Soup.Session({ 
             timeout: 15,
             max_conns: 10,
@@ -64,7 +67,7 @@ export class NightscoutProvider extends BaseProvider {
             this.log(`Fetching current BG from: ${url}`);
             const message = Soup.Message.new('GET', url);
             
-            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, result) => {
+            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, this._cancellable, (session, result) => {
                 try {
                     const bytes = session.send_and_read_finish(result);
                     const decoder = new TextDecoder('utf-8');
@@ -103,7 +106,7 @@ export class NightscoutProvider extends BaseProvider {
             this.log(`Fetching history from: ${url}`);
             const message = Soup.Message.new('GET', url);
             
-            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, result) => {
+            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, this._cancellable, (session, result) => {
                 try {
                     const bytes = session.send_and_read_finish(result);
                     const decoder = new TextDecoder('utf-8');
@@ -169,9 +172,9 @@ export class NightscoutProvider extends BaseProvider {
     }
 
     destroy() {
+        this._cancellable.cancel();
         if (this.session) {
             this.session.abort();
-            this.session = null;
         }
     }
 }

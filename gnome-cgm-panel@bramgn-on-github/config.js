@@ -2,8 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Secret from 'gi://Secret';
-
-Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
+import './promisify.js';
 
 export class Config {
     constructor() {
@@ -27,17 +26,17 @@ export class Config {
      * Reads config.json asynchronously. Must be awaited once after construction
      * (and again on reload) before get() returns user values.
      */
-    async load() {
-        this._config = await this._loadConfig();
+    async load(cancellable = null) {
+        this._config = await this._loadConfig(cancellable);
     }
 
-    async _loadConfig() {
+    async _loadConfig(cancellable) {
         const defaultConfig = this._getDefaultConfig();
         try {
             const file = Gio.File.new_for_path(this.configFile);
             let contents;
             try {
-                [contents] = await file.load_contents_async(null);
+                [contents] = await file.load_contents_async(cancellable);
             } catch (e) {
                 if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
                     this._createDefaultConfig();
@@ -70,6 +69,8 @@ export class Config {
 
             return { ...defaultConfig, ...mergedConfig };
         } catch (error) {
+            if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw error;
             this._error('Error loading CGM config:', error);
         }
 
@@ -231,7 +232,7 @@ export class Config {
         }
     }
 
-    async reload() {
-        await this.load();
+    async reload(cancellable = null) {
+        await this.load(cancellable);
     }
 }

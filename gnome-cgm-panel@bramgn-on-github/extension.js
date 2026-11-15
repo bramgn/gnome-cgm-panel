@@ -48,7 +48,7 @@ class MyExtension extends PanelMenu.Button {
         this._extension = extension;  // Store reference
 
         // Initialize state
-        this._isDestroyed = false;
+        this._cancellable = new Gio.Cancellable();
         this._fetchInProgress = false;
         this._historyFetchInProgress = false;
         this._retryCount = 0;
@@ -69,8 +69,15 @@ class MyExtension extends PanelMenu.Button {
 
     // Async startup: config and cache are read from disk without blocking the shell.
     async start() {
-        await Promise.all([this._config.load(), this._cache.init()]);
-        if (this._isDestroyed) return;
+        try {
+            await Promise.all([
+                this._config.load(this._cancellable),
+                this._cache.init(this._cancellable),
+            ]);
+        } catch (error) {
+            if (this._isCancelled(error)) return;
+            throw error;
+        }
 
         // Monitor config file for changes
         this._setupConfigMonitor();
@@ -92,6 +99,10 @@ class MyExtension extends PanelMenu.Button {
         this._initializeFetching();
     }
 
+    _isCancelled(error) {
+        return error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ?? false;
+    }
+
     _log(message) {
         if (this._debugEnabled) {
             console.log(`[CGM Widget] ${message}`);
@@ -99,7 +110,7 @@ class MyExtension extends PanelMenu.Button {
     }
 
     _switchTimeWindow(hours) {
-        if (this._graphHours === hours || this._isDestroyed) return;
+        if (this._graphHours === hours) return;
         
         this._log(`Switching graph time window to ${hours} hours`);
         
@@ -108,7 +119,7 @@ class MyExtension extends PanelMenu.Button {
         // Update button styles
         Object.keys(this._timeButtons).forEach(buttonHours => {
             let button = this._timeButtons[buttonHours];
-            if (button && !this._isDestroyed) {
+            if (button) {
                 let isActive = parseInt(buttonHours) === hours;
                 button.style = `
                     padding: 4px 8px; 
@@ -143,9 +154,7 @@ class MyExtension extends PanelMenu.Button {
                         GLib.Source.remove(this._configReloadTimeout);
                     }
                     this._configReloadTimeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-                        if (!this._isDestroyed) {
-                            this._reloadConfig();
-                        }
+                        this._reloadConfig();
                         this._configReloadTimeout = null;
                         return GLib.SOURCE_REMOVE;
                     });
@@ -226,7 +235,7 @@ class MyExtension extends PanelMenu.Button {
     _setupEventHandlers() {
         // Handle popup open/close
         this._menuStateId = this.menu.connect('open-state-changed', (menu, open) => {
-            if (open && !this._isDestroyed) {
+            if (open) {
                 // Refresh data when popup opens if it's been a while
                 const now = Date.now();
                 const timeSinceLastFetch = (now - this._lastFetchTime) / 1000;
@@ -255,18 +264,15 @@ class MyExtension extends PanelMenu.Button {
 
         // Initial data fetch with small delay
         this._initTimeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
-            if (!this._isDestroyed) {
-                this._fetchBG();
-                this._fetchHistory();
-                this._startTimer();
-            }
+            this._fetchBG();
+            this._fetchHistory();
+            this._startTimer();
             this._initTimeout = null;
             return GLib.SOURCE_REMOVE;
         });
     }
    
     async _reloadConfig() {
-        if (this._isDestroyed) return;
         this._log('Reloading configuration...');
         
         const oldUrl = this._nightscoutUrl;
@@ -274,8 +280,12 @@ class MyExtension extends PanelMenu.Button {
         const oldProvider = this._config.get('provider') || 'nightscout';
         const oldUnits = this._config.get('units') || 'mg/dL';
         
-        await this._config.reload();
-        if (this._isDestroyed) return;
+        try {
+            await this._config.reload(this._cancellable);
+        } catch (error) {
+            if (this._isCancelled(error)) return;
+            throw error;
+        }
         this._debugEnabled = this._config.get('debug');
         this._initializeConfig();
         
@@ -319,11 +329,7 @@ class MyExtension extends PanelMenu.Button {
     }
 
     _startTimer() {
-        if (this._isDestroyed) return;
-        
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
-            if (this._isDestroyed) return GLib.SOURCE_REMOVE;
-            
             const now = Date.now();
             if (!this._fetchInProgress && (now - this._lastFetchTime) / 1000 >= CONSTANTS.FETCH_INTERVAL_MIN) {
                 this._fetchBG();
@@ -334,8 +340,6 @@ class MyExtension extends PanelMenu.Button {
         });
         
         this._historyTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, this._historyFetchInterval * 60, () => {
-            if (this._isDestroyed) return GLib.SOURCE_REMOVE;
-            
             if (!this._historyFetchInProgress) {
                 this._fetchHistory();
             }
@@ -344,7 +348,7 @@ class MyExtension extends PanelMenu.Button {
     }
     
     _fetchBG() {
-        if (this._isDestroyed || this._fetchInProgress || !this._provider.isConfigured()) {
+        if (this._fetchInProgress || !this._provider.isConfigured()) {
             if (!this._provider.isConfigured()) {
                 this._label.set_text(`${CONSTANTS.PANEL_LABEL_PREFIX}No Config`);
                 this._setLabelColor('gray');
@@ -357,13 +361,12 @@ class MyExtension extends PanelMenu.Button {
         
         this._provider.fetchCurrent()
             .then(data => {
-                if (this._isDestroyed) return;
                 this._log('Successfully fetched BG data.');
                 this._updateBG(data);
                 this._retryCount = 0;
             })
             .catch(error => {
-                if (this._isDestroyed) return;
+                if (this._isCancelled(error)) return;
                 this._log(`BG fetch error: ${error.message}`);
                 this._handleFetchError('BG', error);
             })
@@ -380,10 +383,8 @@ class MyExtension extends PanelMenu.Button {
             
             const retryDelay = Math.min(30, Math.pow(2, this._retryCount - 1) * 5);
             const retryTimeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, retryDelay, () => {
-                if (!this._isDestroyed) {
-                    if (type === 'BG') this._fetchBG();
-                    else if (type === 'History') this._fetchHistory();
-                }
+                if (type === 'BG') this._fetchBG();
+                else if (type === 'History') this._fetchHistory();
                 // Remove this timeout from tracking array
                 this._retryTimeouts = this._retryTimeouts.filter(t => t !== retryTimeout);
                 return GLib.SOURCE_REMOVE;
@@ -405,7 +406,7 @@ class MyExtension extends PanelMenu.Button {
     }
 
     _fetchHistory() {
-        if (this._isDestroyed || this._historyFetchInProgress || !this._provider.isConfigured()) return;
+        if (this._historyFetchInProgress || !this._provider.isConfigured()) return;
 
         const now = new Date().getTime();
         const CACHE_VALIDITY_MS = this._historyFetchInterval * 60 * 1000;
@@ -420,13 +421,12 @@ class MyExtension extends PanelMenu.Button {
         
         this._provider.fetchHistory()
             .then(data => {
-                if (this._isDestroyed) return;
                 this._log(`Successfully fetched ${data.length} history entries.`);
                 this._inMemoryCache = { history: data, timestamp: now };
                 this._updateHistory(data);
             })
             .catch(error => {
-                if (this._isDestroyed) return;
+                if (this._isCancelled(error)) return;
                 this._log(`History fetch error: ${error.message}`);
                 this._handleFetchError('History', error);
             })
@@ -627,7 +627,7 @@ class MyExtension extends PanelMenu.Button {
     }
 
     _setLabelColor(color) {
-        if (this._label && !this._isDestroyed) {
+        if (this._label) {
             this._label.set_style(`color: ${color};`);
         }
     }
@@ -679,7 +679,10 @@ class MyExtension extends PanelMenu.Button {
 
     destroy() {
         this._log('Destroying CGM extension...');
-        this._isDestroyed = true;
+
+        // Fail any pending async work (config/cache reads) with CANCELLED
+        this._cancellable.cancel();
+        this._cancellable = null;
         
         // Clean up all timeouts
         if (this._timer) GLib.Source.remove(this._timer);

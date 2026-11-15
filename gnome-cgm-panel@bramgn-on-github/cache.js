@@ -1,9 +1,7 @@
 // cache.js
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-
-Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
-Gio._promisify(Gio.File.prototype, 'replace_contents_async', 'replace_contents_finish');
+import './promisify.js';
 
 // A simple class to handle reading and writing a JSON cache file to disk.
 export class Cache {
@@ -18,12 +16,15 @@ export class Cache {
     /**
      * Reads the cache file from disk asynchronously into memory.
      * Call once (and await it) before using load()/save().
+     * @param {Gio.Cancellable|null} cancellable Rejects with CANCELLED if cancelled.
      */
-    async init() {
+    async init(cancellable = null) {
         try {
-            const [contents] = await this._file.load_contents_async(null);
+            const [contents] = await this._file.load_contents_async(cancellable);
             this._data = JSON.parse(new TextDecoder('utf-8').decode(contents));
         } catch (error) {
+            if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw error;
             if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
                 console.error(`Error loading CGM cache: ${error.message}`);
             this._data = null;

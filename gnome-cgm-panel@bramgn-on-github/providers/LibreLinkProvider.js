@@ -1,6 +1,7 @@
 // providers/LibreLinkProvider.js - SECURE VERSION
 import Soup from 'gi://Soup';
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import { BaseProvider } from './BaseProvider.js';
 
 
@@ -28,6 +29,8 @@ const REQUIRED_HEADERS = {
 export class LibreLinkProvider extends BaseProvider {
     constructor(config, log) {
         super(config, log);
+        // Cancelled in destroy() so in-flight and later requests fail with CANCELLED
+        this._cancellable = new Gio.Cancellable();
         this.session = new Soup.Session({ 
             timeout: 15,
             max_conns: 10,
@@ -108,7 +111,7 @@ export class LibreLinkProvider extends BaseProvider {
                 message.set_request_body_from_bytes('application/json', 
                     new GLib.Bytes(new TextEncoder().encode(requestBody)));
 
-                this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, result) => {
+                this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, this._cancellable, (session, result) => {
                     try {
                         const bytes = session.send_and_read_finish(result);
                         const decoder = new TextDecoder('utf-8');
@@ -171,7 +174,7 @@ export class LibreLinkProvider extends BaseProvider {
             message.get_request_headers().append('authorization', `Bearer ${this.authToken}`);
             message.get_request_headers().append('account-id', this.accountId);
 
-            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, result) => {
+            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, this._cancellable, (session, result) => {
                 try {
                     const bytes = session.send_and_read_finish(result);
                     const decoder = new TextDecoder('utf-8');
@@ -265,7 +268,7 @@ export class LibreLinkProvider extends BaseProvider {
             message.get_request_headers().append('authorization', `Bearer ${this.authToken}`);
             message.get_request_headers().append('account-id', this.accountId);
 
-            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, result) => {
+            this.session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, this._cancellable, (session, result) => {
                 try {
                     const bytes = session.send_and_read_finish(result);
                     const decoder = new TextDecoder('utf-8');
@@ -365,9 +368,9 @@ export class LibreLinkProvider extends BaseProvider {
 
 
     destroy() {
+        this._cancellable.cancel();
         if (this.session) {
             this.session.abort();
-            this.session = null;
         }
         this.authToken = null;
         this.tokenExpiry = null;
